@@ -49,5 +49,19 @@ fn main() {
         }
     }
 
+    // Setup embeds payload/koi-payload.zip. Create a valid empty zip as a
+    // placeholder so a fresh checkout always compiles; CI/packaging overwrites
+    // it with the real platform binaries before building koi-setup.
+    let payload_dir = root.join("payload");
+    let payload = payload_dir.join("koi-payload.zip");
+    if !payload.exists() {
+        let _ = fs::create_dir_all(&payload_dir);
+        // Empty ZIP end-of-central-directory record.
+        let _ = fs::write(&payload, [
+            0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+    }
+
     println!("cargo:rerun-if-changed=assets/koi-logo.png");
+    println!("cargo:rerun-if-changed=payload/koi-payload.zip");
 }

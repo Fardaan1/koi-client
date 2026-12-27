@@ -62,6 +62,29 @@ jobs:
       - name: Build release
         run: cargo build --release --target ${{ matrix.target }}
 
+      - name: Create installer payload (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path payload_src, payload | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/koi-client${{ matrix.exe_suffix }}" payload_src/
+          Copy-Item "target/${{ matrix.target }}/release/koi-server${{ matrix.exe_suffix }}" payload_src/
+          Copy-Item "assets/koi-logo.png" payload_src/
+          Compress-Archive -Path "payload_src/*" -DestinationPath "payload/koi-payload.zip" -Force
+
+      - name: Create installer payload (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p payload_src payload
+          cp "target/${{ matrix.target }}/release/koi-client${{ matrix.exe_suffix }}" payload_src/
+          cp "target/${{ matrix.target }}/release/koi-server${{ matrix.exe_suffix }}" payload_src/
+          cp assets/koi-logo.png payload_src/
+          (cd payload_src && zip -q -r "../payload/koi-payload.zip" .)
+
+      - name: Build installer
+        run: cargo build --release --target ${{ matrix.target }} --bin koi-setup
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -71,6 +94,7 @@ jobs:
           Copy-Item "target/${{ matrix.target }}/release/koi-server${{ matrix.exe_suffix }}" dist/
           if (Test-Path README.txt) { Copy-Item README.txt dist/ }
           Compress-Archive -Path dist/* -DestinationPath "KoiClient-${{ matrix.pack }}.zip" -Force
+          Copy-Item "target/${{ matrix.target }}/release/koi-setup${{ matrix.exe_suffix }}" "KoiClient-Setup-${{ matrix.pack }}${{ matrix.exe_suffix }}"
 
       - name: Package (Linux/macOS)
         if: runner.os != 'Windows'
@@ -82,12 +106,16 @@ jobs:
           [ -f README.txt ] && cp README.txt dist/ || true
           chmod +x dist/koi-client dist/koi-server || true
           (cd dist && zip -r "../KoiClient-${{ matrix.pack }}.zip" .)
+          cp "target/${{ matrix.target }}/release/koi-setup${{ matrix.exe_suffix }}" "KoiClient-Setup-${{ matrix.pack }}${{ matrix.exe_suffix }}"
+          chmod +x "KoiClient-Setup-${{ matrix.pack }}${{ matrix.exe_suffix }}" || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: KoiClient-${{ matrix.pack }}
-          path: KoiClient-${{ matrix.pack }}.zip
+          path: |
+            KoiClient-${{ matrix.pack }}.zip
+            KoiClient-Setup-${{ matrix.pack }}${{ matrix.exe_suffix }}
 
   release:
     name: Publish Release
@@ -104,6 +132,6 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*.zip
+          files: artifacts/*
           generate_release_notes: true
           overwrite_files: true

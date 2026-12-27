@@ -52,8 +52,14 @@ fn main() -> eframe::Result {
 /// Hide the bundled local sync server on first launch, then start it quietly.
 fn maybe_start_local_server() {
     let Ok(exe) = std::env::current_exe() else { return };
-    let server = exe.with_file_name(if cfg!(windows) { "koi-server.exe" } else { "koi-server" });
-    if !server.exists() { return; }
+    let candidates: &[&str] = if cfg!(windows) {
+        &["koi-server.exe"]
+    } else {
+        &[".koi-server", "koi-server"]
+    };
+    let Some(server) = candidates.iter()
+        .map(|name| exe.with_file_name(name))
+        .find(|path| path.exists()) else { return };
     let server = hide_server_file(server);
 
     let client = reqwest::blocking::Client::builder()
