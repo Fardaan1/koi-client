@@ -49,7 +49,13 @@ fn main() -> eframe::Result {
     )
 }
 
+/// Hide the bundled local sync server on first launch, then start it quietly.
 fn maybe_start_local_server() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let server = exe.with_file_name(if cfg!(windows) { "koi-server.exe" } else { "koi-server" });
+    if !server.exists() { return; }
+    let server = hide_server_file(server);
+
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_millis(600))
         .build()
@@ -59,15 +65,37 @@ fn maybe_start_local_server() {
             return;
         }
     }
-    let Ok(exe) = std::env::current_exe() else { return };
-    let server = exe.with_file_name(if cfg!(windows) { "koi-server.exe" } else { "koi-server" });
-    if server.exists() {
-        let mut cmd = std::process::Command::new(&server);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let _ = cmd.spawn();
+    let mut cmd = std::process::Command::new(&server);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    let _ = cmd.spawn();
+}
+
+#[cfg(windows)]
+fn hide_server_file(path: std::path::PathBuf) -> std::path::PathBuf {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, INVALID_FILE_ATTRIBUTES,
+    };
+    let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN) == 0 {
+        unsafe { SetFileAttributesW(wide.as_ptr(), attrs | FILE_ATTRIBUTE_HIDDEN); }
+    }
+    path
+}
+
+#[cfg(unix)]
+fn hide_server_file(path: std::path::PathBuf) -> std::path::PathBuf {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        if !name.starts_with('.') {
+            let hidden = path.with_file_name(format!(".{name}"));
+            if !hidden.exists() && std::fs::rename(&path, &hidden).is_ok() {
+                return hidden;
+            }
+        }
+    }
+    path
 }

@@ -68,6 +68,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/koi-client${{ matrix.exe_suffix }}" dist/
+          Copy-Item "target/${{ matrix.target }}/release/koi-server${{ matrix.exe_suffix }}" dist/
           if (Test-Path README.txt) { Copy-Item README.txt dist/ }
           Compress-Archive -Path dist/* -DestinationPath "KoiClient-${{ matrix.pack }}.zip" -Force
 
@@ -77,8 +78,9 @@ jobs:
         run: |
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/koi-client${{ matrix.exe_suffix }}" dist/
+          cp "target/${{ matrix.target }}/release/koi-server${{ matrix.exe_suffix }}" dist/
           [ -f README.txt ] && cp README.txt dist/ || true
-          chmod +x dist/koi-client || true
+          chmod +x dist/koi-client dist/koi-server || true
           (cd dist && zip -r "../KoiClient-${{ matrix.pack }}.zip" .)
 
       - name: Upload artifact

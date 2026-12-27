@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tiny_http::{Header, Response, Server};
@@ -50,9 +49,8 @@ struct Db {
     shares: HashMap<String, StoredShare>,
 }
 
-fn data_dir() -> PathBuf {
-    let p = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into()))
-        .join("KoiClient").join("server_data");
+fn data_dir() -> std::path::PathBuf {
+    let p = storage::root().join("server_data");
     let _ = fs::create_dir_all(&p);
     p
 }
@@ -81,14 +79,18 @@ fn json_response(code: u16, body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..]) {
         r.add_header(h);
     }
-    if let Ok(h) = Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]) {
-        r.add_header(h);
-    }
     r
 }
 
 fn err(code: u16, msg: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     json_response(code, &serde_json::json!({ "error": msg }).to_string())
+}
+
+/// Reject browser simple requests / CSRF from arbitrary websites.
+fn is_json(req: &tiny_http::Request) -> bool {
+    req.headers().iter()
+        .any(|h| h.field.equiv("Content-Type")
+            && h.value.as_str().to_ascii_lowercase().starts_with("application/json"))
 }
 
 fn bearer(req: &tiny_http::Request) -> Option<String> {
@@ -137,7 +139,8 @@ fn verify_minecraft(uuid: &str, mc_token: &str, username: &str) -> Result<bool, 
 fn main() {
     let port: u16 = std::env::var("KOI_SERVER_PORT")
         .ok().and_then(|s| s.parse().ok()).unwrap_or(7610);
-    let addr = format!("0.0.0.0:{port}");
+    // Loopback only: never expose the local sync backend to the LAN.
+    let addr = format!("127.0.0.1:{port}");
     let server = Server::http(&addr).expect("Failed to bind sync server");
     println!("Koi Client sync server listening on {addr}");
     let db = Arc::new(Mutex::new(load_db()));
@@ -147,14 +150,8 @@ fn main() {
         let method = req.method().as_str().to_string();
         let response = match (method.as_str(), path.as_str()) {
             ("GET", "/api/health") => json_response(200, r#"{"ok":true,"service":"koi-sync"}"#),
-            ("OPTIONS", _) => {
-                let mut r = Response::from_string("").with_status_code(204);
-                if let Ok(h) = Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]) { r.add_header(h); }
-                if let Ok(h) = Header::from_bytes(&b"Access-Control-Allow-Headers"[..], &b"Authorization, Content-Type"[..]) { r.add_header(h); }
-                if let Ok(h) = Header::from_bytes(&b"Access-Control-Allow-Methods"[..], &b"GET, POST, PUT, DELETE, OPTIONS"[..]) { r.add_header(h); }
-                r
-            }
-            ("POST", "/api/auth") => {
+            ("OPTIONS", _) => Response::from_string("").with_status_code(204),
+            ("POST", "/api/auth") if is_json(&req) => {
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);
                 #[derive(Deserialize)]
@@ -163,11 +160,10 @@ fn main() {
                     Ok(a) => match verify_minecraft(&a.uuid, &a.mc_token, &a.username) {
                         Ok(premium) => {
                             let uuid = a.uuid.replace('-', "");
-                            // One stable session key per UUID (self-hosted convenience)
-                            let token = {
-                                use sha2::{Digest, Sha256};
-                                hex::encode(Sha256::digest(format!("koi:{uuid}:{}", now() / 86400)))
-                            };
+                            // Cryptographically random session token (unpredictable).
+                            let token = format!("{}{}",
+                                uuid::Uuid::new_v4().simple(),
+                                uuid::Uuid::new_v4().simple());
                             let mut d = db.lock().unwrap();
                             d.sessions.insert(token.clone(), VerifiedUser {
                                 uuid: uuid.clone(),
@@ -194,7 +190,7 @@ fn main() {
                     None => err(401, "Unauthorized"),
                 }
             }
-            ("PUT", "/api/manifest") => {
+            ("PUT", "/api/manifest") if is_json(&req) => {
                 let key = bearer(&req);
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);
@@ -216,7 +212,7 @@ fn main() {
                     None => err(401, "Unauthorized"),
                 }
             }
-            ("POST", "/api/shares") => {
+            ("POST", "/api/shares") if is_json(&req) => {
                 let key = bearer(&req);
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);
@@ -247,6 +243,9 @@ fn main() {
                     Some(share) => json_response(200, &serde_json::to_string(share).unwrap_or_default()),
                     None => err(404, "Invite link expired or unknown"),
                 }
+            }
+            (_, _) if !is_json(&req) && (method == "POST" || method == "PUT") => {
+                err(415, "Expected application/json")
             }
             _ => err(404, "Not found"),
         };
