@@ -650,7 +650,7 @@ fn clipboard_set(text: &str) -> Result<(), String> {
                 return Ok(());
             }
         }
-        Err("No clipboard tool found (install wl-copy or xclip)".into())
+        return Err("No clipboard tool found (install wl-copy or xclip)".into());
     }
     #[allow(unreachable_code)]
     Ok(())
