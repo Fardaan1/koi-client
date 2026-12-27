@@ -88,7 +88,7 @@ pub fn backend_auth(client: &Client, uuid: &str, mc_token: &str, username: &str)
     let url = format!("{}/api/auth", backend());
     let resp = client.post(&url)
         .json(&serde_json::json!({ "uuid": uuid, "mc_token": mc_token, "username": username }))
-        .send().map_err(|e| format!("Sync server unreachable ({e}). Start koi-server for cloud sync."))?;
+        .send().map_err(|e| format!("Sync server unreachable ({e}). Set a sync backend URL in Settings to enable cloud sync."))?;
     if !resp.status().is_success() {
         let body = resp.text().unwrap_or_default();
         return Err(format!("Sync auth rejected: {body}"));
