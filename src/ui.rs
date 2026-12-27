@@ -1316,8 +1316,9 @@ impl KoiApp {
                             .size(fz(10.5)).color(MUTED));
                         ui.add_space(10.0);
                         ui.add(egui::TextEdit::singleline(&mut self.offline_name)
-                            .hint_text("Offline username")
-                            .desired_width(250.0));
+                            .hint_text("Username (3-16: A-Z, 0-9, _)")
+                            .desired_width(250.0)
+                            .char_limit(16));
                         ui.add_space(10.0);
                         if ghost_button(ui, "Continue Offline", Vec2::new(180.0, 36.0)).clicked() {
                             self.send(Cmd::StartOffline(self.offline_name.clone()));
