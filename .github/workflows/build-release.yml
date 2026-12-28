@@ -15,7 +15,6 @@ jobs:
     name: Build (${{ matrix.pack }})
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         include:
           - os: windows-latest
@@ -26,19 +25,18 @@ jobs:
             target: x86_64-unknown-linux-gnu
             pack: linux-x64
             exe_suffix: ""
+          # Build both Intel and Apple Silicon in one job: only one
+          # macos-15-intel runner is typically available, so parallel macOS
+          # matrix jobs starve each other and get cancelled in the queue.
           - os: macos-15-intel
             target: x86_64-apple-darwin
             pack: macos-x64
             exe_suffix: ""
-          # Cross-compile Apple Silicon from the Intel macOS runner to avoid
-          # the frequently unavailable macos-latest (arm64) runner queue.
-          - os: macos-15-intel
-            target: aarch64-apple-darwin
-            pack: macos-arm64
-            exe_suffix: ""
+            extra_target: aarch64-apple-darwin
+            extra_pack: macos-arm64
 
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -47,7 +45,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }}${{ matrix.extra_target && format(' {0}', matrix.extra_target) || '' }}
 
       - name: Linux dependencies
         if: runner.os == 'Linux'
@@ -66,55 +64,52 @@ jobs:
             libwayland-dev \
             libx11-dev
 
-      - name: Build release
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Create installer payload (Windows)
+      - name: Build and package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path payload_src, payload | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/koi-client${{ matrix.exe_suffix }}" payload_src/
-          Copy-Item "target/${{ matrix.target }}/release/koi-server${{ matrix.exe_suffix }}" payload_src/
+          $target = "${{ matrix.target }}"
+          $pack = "${{ matrix.pack }}"
+          cargo build --release --target $target
+          New-Item -ItemType Directory -Force -Path payload_src, payload, dist | Out-Null
+          Copy-Item "target/$target/release/koi-client.exe" payload_src/
+          Copy-Item "target/$target/release/koi-server.exe" payload_src/
           Copy-Item "assets/koi-logo.png" payload_src/
           Compress-Archive -Path "payload_src/*" -DestinationPath "payload/koi-payload.zip" -Force
-
-      - name: Create installer payload (Linux/macOS)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p payload_src payload
-          cp "target/${{ matrix.target }}/release/koi-client${{ matrix.exe_suffix }}" payload_src/
-          cp "target/${{ matrix.target }}/release/koi-server${{ matrix.exe_suffix }}" payload_src/
-          cp assets/koi-logo.png payload_src/
-          (cd payload_src && zip -q -r "../payload/koi-payload.zip" .)
-
-      - name: Build installer
-        run: cargo build --release --target ${{ matrix.target }} --bin koi-setup
-
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/koi-client${{ matrix.exe_suffix }}" dist/
-          Copy-Item "target/${{ matrix.target }}/release/koi-server${{ matrix.exe_suffix }}" dist/
+          cargo build --release --target $target --bin koi-setup
+          Copy-Item "target/$target/release/koi-client.exe" dist/
+          Copy-Item "target/$target/release/koi-server.exe" dist/
           if (Test-Path README.txt) { Copy-Item README.txt dist/ }
-          Compress-Archive -Path dist/* -DestinationPath "KoiClient-${{ matrix.pack }}.zip" -Force
-          Copy-Item "target/${{ matrix.target }}/release/koi-setup${{ matrix.exe_suffix }}" "KoiClient-Setup-${{ matrix.pack }}${{ matrix.exe_suffix }}"
+          Compress-Archive -Path "dist/*" -DestinationPath "KoiClient-$pack.zip" -Force
+          Copy-Item "target/$target/release/koi-setup.exe" "KoiClient-Setup-$pack.exe"
 
-      - name: Package (Linux/macOS)
+      - name: Build and package (Linux/macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/koi-client${{ matrix.exe_suffix }}" dist/
-          cp "target/${{ matrix.target }}/release/koi-server${{ matrix.exe_suffix }}" dist/
-          [ -f README.txt ] && cp README.txt dist/ || true
-          chmod +x dist/koi-client dist/koi-server || true
-          (cd dist && zip -r "../KoiClient-${{ matrix.pack }}.zip" .)
-          cp "target/${{ matrix.target }}/release/koi-setup${{ matrix.exe_suffix }}" "KoiClient-Setup-${{ matrix.pack }}${{ matrix.exe_suffix }}"
-          chmod +x "KoiClient-Setup-${{ matrix.pack }}${{ matrix.exe_suffix }}" || true
+          set -euo pipefail
+          build_one() {
+            local target="$1" pack="$2"
+            cargo build --release --target "$target"
+            rm -rf payload_src payload dist
+            mkdir -p payload_src payload dist
+            cp "target/$target/release/koi-client" payload_src/
+            cp "target/$target/release/koi-server" payload_src/
+            cp assets/koi-logo.png payload_src/
+            (cd payload_src && zip -q -r "../payload/koi-payload.zip" .)
+            cargo build --release --target "$target" --bin koi-setup
+            cp "target/$target/release/koi-client" dist/
+            cp "target/$target/release/koi-server" dist/
+            [ -f README.txt ] && cp README.txt dist/ || true
+            chmod +x dist/koi-client dist/koi-server || true
+            (cd dist && zip -q -r "../KoiClient-${pack}.zip" .)
+            cp "target/$target/release/koi-setup" "KoiClient-Setup-${pack}"
+            chmod +x "KoiClient-Setup-${pack}" || true
+          }
+          build_one "${{ matrix.target }}" "${{ matrix.pack }}"
+          if [ -n "${{ matrix.extra_target }}" ]; then
+            build_one "${{ matrix.extra_target }}" "${{ matrix.extra_pack }}"
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -123,6 +118,15 @@ jobs:
           path: |
             KoiClient-${{ matrix.pack }}.zip
             KoiClient-Setup-${{ matrix.pack }}${{ matrix.exe_suffix }}
+
+      - name: Upload extra artifact
+        if: matrix.extra_pack != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: KoiClient-${{ matrix.extra_pack }}
+          path: |
+            KoiClient-${{ matrix.extra_pack }}.zip
+            KoiClient-Setup-${{ matrix.extra_pack }}
 
   release:
     name: Publish Release

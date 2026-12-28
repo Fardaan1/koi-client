@@ -166,33 +166,61 @@ fn cached_object(file: &FileDownload, progress: &Option<ProgressCb>) -> Result<P
             }
         }
     }
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut resp = client
-        .get(&file.url)
-        .send()
-        .map_err(|e| format!("Download {} failed: {e}", file.url))?
-        .error_for_status()
-        .map_err(|e| format!("Download {} failed: {e}", file.url))?;
+    static SHARED: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    let client = SHARED.get_or_init(|| {
+        Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .http1_only()
+            .build()
+            .expect("reqwest client")
+    });
     let mut buf = Vec::with_capacity(file.size as usize);
-    let mut chunk = [0u8; 128 * 1024];
-    loop {
-        match resp.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if let Some(cb) = progress {
-                    let mut f = cb.lock().unwrap();
-                    f(Progress { label: String::new(), done: buf.len() as u64, total: file.size });
-                }
-            }
-            Err(e) => return Err(format!("Download interrupted: {e}")),
+    let mut last_err = String::new();
+    for attempt in 0..4 {
+        if attempt > 0 {
+            thread::sleep(std::time::Duration::from_millis(150 * attempt));
         }
+        buf.clear();
+        let mut resp = match client.get(&file.url).send() {
+            Ok(r) => match r.error_for_status() {
+                Ok(r) => r,
+                Err(e) => { last_err = format!("Download {} failed: {e}", file.url); continue; }
+            },
+            Err(e) => {
+                let mut chain = e.to_string();
+                let mut cur: &dyn std::error::Error = &e;
+                while let Some(s) = cur.source() { chain.push_str(&format!(" <- {s}")); cur = s; }
+                last_err = format!("Download {} failed: {chain}", file.url);
+                continue;
+            }
+        };
+        let mut chunk = [0u8; 128 * 1024];
+        let mut read_err = None;
+        loop {
+            match resp.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(cb) = progress {
+                        let mut f = cb.lock().unwrap();
+                        f(Progress { label: String::new(), done: buf.len() as u64, total: file.size });
+                    }
+                }
+                Err(e) => { read_err = Some(format!("Download interrupted: {e}")); break; }
+            }
+        }
+        if let Some(e) = read_err { last_err = e; continue; }
+        if !file.sha1.is_empty() && sha1_hex(&buf) != file.sha1 {
+            last_err = format!("Checksum failed for {}", file.url);
+            continue;
+        }
+        break;
     }
     if !file.sha1.is_empty() && sha1_hex(&buf) != file.sha1 {
-        return Err(format!("Checksum failed for {}", file.url));
+        return Err(last_err);
+    }
+    if buf.is_empty() && file.size > 0 {
+        return Err(if last_err.is_empty() { format!("Empty download for {}", file.url) } else { last_err });
     }
     write_atomic(&target, &buf).map_err(|e| e.to_string())?;
     Ok(target)
@@ -259,7 +287,10 @@ fn rules_allow(rules: &[Rule]) -> bool {
             if let Some(name) = &os.name { if name != os_name() { ok = false; } }
             if let Some(arch) = &os.arch { if arch != os_arch() { ok = false; } }
         }
-        if let Some(_features) = &rule.features { /* no optional features enabled */ }
+        if let Some(features) = &rule.features {
+            // No optional launcher features are enabled (demo, custom resolution, etc.).
+            if features.values().any(|&v| v) { ok = false; }
+        }
         if ok {
             allowed = rule.action == "allow";
         }
@@ -284,15 +315,15 @@ fn arg_strings(args: &[Arg]) -> Vec<String> {
 
 #[derive(Debug, Deserialize)]
 struct RuntimeAll {
-    #[serde(default)]
+    #[serde(default, rename = "windows-x64", alias = "windows_x64")]
     windows_x64: HashMap<String, Vec<RuntimeEntry>>,
-    #[serde(default)]
+    #[serde(default, rename = "windows-arm64", alias = "windows_arm64")]
     windows_arm64: HashMap<String, Vec<RuntimeEntry>>,
     #[serde(default)]
     linux: HashMap<String, Vec<RuntimeEntry>>,
-    #[serde(default)]
+    #[serde(default, rename = "mac-os", alias = "mac_os")]
     mac_os: HashMap<String, Vec<RuntimeEntry>>,
-    #[serde(default)]
+    #[serde(default, rename = "mac-os-arm64", alias = "mac_os_arm64")]
     mac_os_arm64: HashMap<String, Vec<RuntimeEntry>>,
 }
 #[derive(Debug, Deserialize)]
@@ -366,15 +397,17 @@ pub fn ensure_java(
         .map_err(|e| e.to_string())?
         .json()
         .map_err(|e| format!("Bad Java runtime manifest: {e}"))?;
+    let mut count = 0usize;
+    let total = manifest.files.len();
     for (rel, file) in &manifest.files {
         if file.kind != "file" { continue; }
         let dl = file.downloads.as_ref().and_then(|d| d.raw.as_ref());
         let Some(dl) = dl else { continue };
-        // Runtime paths start with a version folder
-        let stripped = rel.split_once('/').map(|(_, r)| r).unwrap_or(rel);
-        let out = dest.join(stripped);
+        // Runtime manifest paths are relative to the runtime root (e.g. "bin/javaw.exe").
+        if rel.starts_with('/') || rel.contains("..") { continue; }
+        let out = dest.join(rel);
         if out.exists() { continue; }
-        let bytes = fs::read(cached_object(dl, progress)?).map_err(|e| e.to_string())?;
+        let bytes = fs::read(cached_object(dl, &None)?).map_err(|e| e.to_string())?;
         write_atomic(&out, &bytes).map_err(|e| e.to_string())?;
         if file.executable.unwrap_or(false) {
             #[cfg(unix)]
@@ -383,6 +416,17 @@ pub fn ensure_java(
                 let _ = fs::set_permissions(&out, fs::Permissions::from_mode(0o755));
             }
         }
+        count += 1;
+        if let Some(cb) = progress {
+            cb.lock().unwrap()(Progress {
+                label: format!("Downloading Java {component}..."),
+                done: count as u64,
+                total: total as u64,
+            });
+        }
+    }
+    if !java_exe.exists() {
+        return Err(format!("Java runtime {component} downloaded without {}", java_exe.display()));
     }
     let _ = fs::write(marker, &entry.version.name);
     Ok(java_exe)
@@ -439,9 +483,10 @@ pub fn ensure_version_files(
         }).collect();
         download_parallel(&files, progress)?;
         for f in &files {
-            let cached = assets_root.join("objects").join(&f.sha1[..2]).join(&f.sha1);
+            if f.sha1.len() < 2 { continue; }
+            let cached = sub("cache/objects").join(&f.sha1);
             let dst = assets_root.join("objects").join(&f.sha1[..2]).join(&f.sha1);
-            if cached != dst { link_or_copy(&cached, &dst)?; }
+            if cached.exists() { link_or_copy(&cached, &dst)?; }
         }
     }
 
@@ -454,7 +499,7 @@ pub fn ensure_version_files(
         ("windows", "x86") => "natives-windows-x86",
         ("linux", "x64") => "natives-linux",
         ("linux", "arm64") => "natives-linux-arm64",
-        ("macos", "arm64") => "natives-macos-arm64",
+        ("osx", "arm64") => "natives-macos-arm64",
         _ => "natives-macos",
     };
     for lib in &version.libraries {
@@ -468,11 +513,11 @@ pub fn ensure_version_files(
         if let Some(natives) = &lib.natives {
             if let Some(classifier_tpl) = natives.get(os_name()) {
                 let classifier = classifier_tpl.replace("${arch}", if os_arch() == "x64" { "64" } else { "32" });
-                let key = if classifier_tpl.contains("${arch}") && classifier_tpl == "natives-windows" {
-                    native_classifier_suffix.to_string()
-                } else {
-                    classifier
-                };
+                let key = [classifier.as_str(), native_classifier_suffix]
+                    .into_iter()
+                    .find(|k| dls.classifiers.contains_key(*k))
+                    .map(|k| k.to_string())
+                    .unwrap_or_else(|| native_classifier_suffix.to_string());
                 if let Some(dl) = dls.classifiers.get(&key) {
                     native_files.push((key, dl.clone()));
                 }
@@ -550,40 +595,18 @@ pub fn ensure_version_files(
 }
 
 fn download_parallel(files: &[FileDownload], progress: &Option<ProgressCb>) -> Result<(), String> {
+    // Sequential downloads over a single pooled client avoid Windows connection
+    // aborts (WSAECONNABORTED) seen with many simultaneous CDN requests.
     let total = files.len();
-    if total == 0 { return Ok(()); }
-    let done = Arc::new(Mutex::new(0usize));
-    let first_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    thread::scope(|s| {
-        let mut handles = Vec::new();
-        for f in files.chunks((total / 8).clamp(1, 24)) {
-            let done = done.clone();
-            let err = first_err.clone();
-            handles.push(s.spawn(move || {
-                for dl in f {
-                    if err.lock().unwrap().is_some() { return; }
-                    if let Err(e) = cached_object(dl, &None) {
-                        *err.lock().unwrap() = Some(e);
-                        return;
-                    }
-                    let mut d = done.lock().unwrap();
-                    *d += 1;
-                    if let Some(cb) = progress {
-                        cb.lock().unwrap()(Progress {
-                            label: "Downloading assets & libraries".into(),
-                            done: *d as u64,
-                            total: total as u64,
-                        });
-                    }
-                }
-            }));
+    for (i, dl) in files.iter().enumerate() {
+        cached_object(dl, &None)?;
+        if let Some(cb) = progress {
+            cb.lock().unwrap()(Progress {
+                label: "Downloading assets & libraries".into(),
+                done: (i + 1) as u64,
+                total: total as u64,
+            });
         }
-        for h in handles {
-            let _ = h.join();
-        }
-    });
-    if let Some(e) = first_err.lock().unwrap().take() {
-        return Err(e);
     }
     Ok(())
 }
@@ -649,11 +672,29 @@ pub fn launch(
         }
     }
 
+    // Modern versions resolve native libraries into subfolders under natives_directory.
+    if let Some(args) = &version.arguments {
+        for a in arg_strings(&args.jvm) {
+            if let Some(rest) = a.strip_prefix("-Djava.library.path=${natives_directory}/") {
+                let _ = fs::create_dir_all(natives_dir.join(rest.trim_end_matches('}')));
+            } else if let Some(rest) = a.strip_prefix("-Dorg.lwjgl.system.SharedLibraryExtractPath=${natives_directory}/") {
+                let _ = fs::create_dir_all(natives_dir.join(rest.trim_end_matches('}')));
+            }
+        }
+    }
+
     let mut cmd = std::process::Command::new(&java);
     cmd.current_dir(&game_dir);
     cmd.arg(format!("-Xmx{}M", instance.memory_mb));
     for arg in instance.java_args.split_whitespace() {
         if !arg.is_empty() { cmd.arg(arg); }
+    }
+    if let Some(logging) = &version.logging {
+        if let Some(c) = &logging.client {
+            for arg in c.argument.split_whitespace() {
+                cmd.arg(substitute(arg, &vars));
+            }
+        }
     }
 
     if let Some(args) = &version.arguments {
@@ -675,6 +716,33 @@ pub fn launch(
         return Err("Version JSON has no launch arguments".into());
     }
 
-    let child = cmd.spawn().map_err(|e| format!("Failed to start Java: {e}"))?;
+    let log_path = sub("logs").join("last-launch.log");
+    let _ = fs::create_dir_all(log_path.parent().unwrap());
+    let log = fs::File::create(&log_path).ok();
+    if let Some(log) = &log {
+        cmd.stdout(std::process::Stdio::from(log.try_clone().map_err(|e| e.to_string())?));
+        cmd.stderr(std::process::Stdio::from(log.try_clone().map_err(|e| e.to_string())?));
+    }
+
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to start Java ({}): {e}", java.display()))?;
+    // Catch immediate crashes so the user sees the real reason instead of a silent close.
+    let mut exited = None;
+    for _ in 0..20 {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            exited = Some(status);
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if let Some(status) = exited {
+        let text = fs::read_to_string(&log_path).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let tail = lines.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join(" | ");
+        return Err(format!(
+            "Minecraft exited immediately ({status}): {} (full log: {})",
+            if tail.is_empty() { "no error output".to_string() } else { tail },
+            log_path.display()
+        ));
+    }
     Ok(child.id())
 }

@@ -48,6 +48,27 @@ impl LerpColor for Color32 {
     }
 }
 
+fn fit_font(p: &egui::Painter, text: &str, size: f32, max_w: f32) -> egui::FontId {
+    let mut font = egui::FontId::proportional(size);
+    let max_w = max_w.max(10.0);
+    let w = p.layout_no_wrap(text.to_owned(), font.clone(), WHITE).size().x;
+    if w > max_w && w > 0.0 {
+        font.size = (size * max_w / w).max(7.0);
+    }
+    font
+}
+
+fn paint_fitted_center(p: &egui::Painter, rect: Rect, text: &str, size: f32, col: Color32) {
+    let font = fit_font(p, text, size, rect.width() - 10.0);
+    p.with_clip_rect(rect).text(rect.center(), Align2::CENTER_CENTER, text, font, col);
+}
+
+fn paint_fitted_left(p: &egui::Painter, pos: Pos2, max_w: f32, h: f32, text: &str, size: f32, col: Color32) {
+    let font = fit_font(p, text, size, max_w);
+    let clip = Rect::from_min_size(Pos2::new(pos.x, pos.y - h * 0.5), Vec2::new(max_w, h));
+    p.with_clip_rect(clip).text(pos, Align2::LEFT_CENTER, text, font, col);
+}
+
 const BG: Color32 = Color32::from_rgb(34, 32, 44);
 const PANEL: Color32 = Color32::from_rgb(58, 55, 74);
 const PANEL_HI: Color32 = Color32::from_rgb(78, 74, 98);
@@ -461,10 +482,12 @@ impl eframe::App for KoiApp {
 
         egui::CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(content), |ui| {
+                ui.set_clip_rect(content);
                 ui.vertical(|ui| {
                     self.topbar(ui);
                     let center = ui.available_rect_before_wrap();
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(center), |ui| {
+                        ui.set_clip_rect(center);
                         let ease = ease_out_cubic(self.tab_t);
                         ui.add_space((1.0 - ease) * 10.0);
                         match self.tab {
@@ -552,8 +575,7 @@ impl KoiApp {
             ui.painter().rect_filled(rect, 9.0, PANEL_HI);
             ui.painter().rect_stroke(rect, 9.0, (1.0, ORANGE), egui::StrokeKind::Inside);
             let initials: String = self.username.chars().take(2).collect::<String>().to_uppercase();
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials,
-                FontId::proportional(fz(12.0)), ORANGE_SOFT);
+            paint_fitted_center(ui.painter(), rect, &initials, fz(12.0), ORANGE_SOFT);
         }
     }
 
@@ -580,8 +602,9 @@ impl KoiApp {
             let col = if selected { Color32::from_rgb(20, 16, 14) }
                 else { WHITE.lerp(ORANGE_SOFT, hover) };
             nav_icon(p, *tab, Pos2::new(r.center().x, r.top() + 16.0), col);
-            p.text(Pos2::new(r.center().x, r.bottom() - 11.0), Align2::CENTER_CENTER,
-                tab.label(), FontId::proportional(fz(10.5)), col);
+            let label_rect = Rect::from_min_size(Pos2::new(r.left() + 4.0, r.bottom() - 23.0),
+                Vec2::new(r.width() - 8.0, 22.0));
+            paint_fitted_center(p, label_rect, tab.label(), fz(10.5), col);
             if resp.clicked() { self.set_tab(*tab); }
         }
     }
@@ -615,8 +638,7 @@ impl KoiApp {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(play_w, 56.0), Sense::click());
                 let hover = ui.ctx().animate_bool(resp.id, resp.hovered());
                 ui.painter().rect_filled(rect, 28.0, WHITE.lerp(ORANGE_SOFT, hover * 0.22));
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Play",
-                    FontId::proportional(fz(19.0)), Color32::from_rgb(20, 16, 14));
+                paint_fitted_center(ui.painter(), rect, "Play", fz(19.0), Color32::from_rgb(20, 16, 14));
                 if resp.clicked() {
                     self.send(Cmd::Launch(inst.id.clone()));
                 }
@@ -666,8 +688,7 @@ impl KoiApp {
             let (rect, resp) = ui.allocate_exact_size(Vec2::new((avail.x * 0.24).clamp(210.0, 320.0), 52.0), Sense::click());
             let hover = ui.ctx().animate_bool(resp.id, resp.hovered());
             ui.painter().rect_filled(rect, 26.0, WHITE.lerp(ORANGE_SOFT, hover * 0.25));
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "+  Create Instance",
-                FontId::proportional(fz(16.0)), Color32::from_rgb(20, 16, 14));
+            paint_fitted_center(ui.painter(), rect, "+  Create Instance", fz(16.0), Color32::from_rgb(20, 16, 14));
             if resp.clicked() { self.open_create_modal(); }
         });
         let _ = center;
@@ -693,13 +714,14 @@ impl KoiApp {
                         if selected { (2.2, WHITE) } else { (1.0, LINE.lerp(ORANGE_SOFT, *hv * 0.6)) },
                         egui::StrokeKind::Inside);
                     p.rect_filled(Rect::from_min_size(r.min + Vec2::new(12.0, 10.0), Vec2::new(14.0, 3.0)), 1.5, ORANGE);
-                    p.text(Pos2::new(r.left() + 12.0, r.top() + 26.0), Align2::LEFT_CENTER,
-                        short(&inst.name, 16), FontId::proportional(fz(11.5)), WHITE);
-                    p.text(Pos2::new(r.left() + 12.0, r.top() + 45.0), Align2::LEFT_CENTER,
-                        format!("{} {}", inst.loader.label(), short(&inst.mc_version, 10)),
-                        FontId::proportional(fz(9.5)), ORANGE_SOFT);
-                    p.text(Pos2::new(r.left() + 12.0, r.bottom() - 12.0), Align2::LEFT_CENTER,
-                        format!("{} mods", inst.mods.len()), FontId::proportional(fz(9.0)), MUTED);
+                    let inner_w = r.width() - 20.0;
+                    paint_fitted_left(p, Pos2::new(r.left() + 10.0, r.top() + 26.0), inner_w, 18.0,
+                        &short(&inst.name, 16), fz(11.5), WHITE);
+                    paint_fitted_left(p, Pos2::new(r.left() + 10.0, r.top() + 45.0), inner_w, 16.0,
+                        &format!("{} {}", inst.loader.label(), short(&inst.mc_version, 10)),
+                        fz(9.5), ORANGE_SOFT);
+                    paint_fitted_left(p, Pos2::new(r.left() + 10.0, r.bottom() - 12.0), inner_w, 16.0,
+                        &format!("{} mods", inst.mods.len()), fz(9.0), MUTED);
                     if resp.clicked() { app.select_instance(&inst.id); }
                     if resp.double_clicked() { app.send(Cmd::Launch(inst.id.clone())); }
                     resp.context_menu(|ui| {
@@ -712,7 +734,7 @@ impl KoiApp {
                 let p = ui.painter();
                 p.rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(50, 47, 64, 215));
                 p.rect_stroke(r, 12.0, (1.0, LINE), egui::StrokeKind::Inside);
-                p.text(r.center(), Align2::CENTER_CENTER, "+ New", FontId::proportional(fz(12.0)), MUTED);
+                paint_fitted_center(p, r, "+ New", fz(12.0), MUTED);
                 if resp.clicked() { app.open_create_modal(); }
             });
         };
@@ -1019,7 +1041,7 @@ impl KoiApp {
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(format!("Koi Client v{} - Pure Rust native launcher", env!("CARGO_PKG_VERSION")))
                         .size(fz(12.5)).strong().color(WHITE));
-                    ui.label(egui::RichText::new("Online mode only - Microsoft account required - Mods resolved via Modrinth API")
+                    ui.label(egui::RichText::new("Microsoft sign-in or offline mode - Mods resolved via Modrinth API")
                         .size(fz(11.0)).color(MUTED));
                     ui.add_space(10.0);
                     ui.label(egui::RichText::new("Replace the background by putting background.png in %LOCALAPPDATA%\\KoiClient")
@@ -1300,13 +1322,15 @@ impl KoiApp {
                     ui.add_space(12.0);
                 });
                 if let Some(err) = self.auth_error.clone() {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(356.0, 68.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(356.0, 86.0), Sense::hover());
                     ui.painter().rect_filled(r, 10.0, Color32::from_rgba_unmultiplied(130, 38, 42, 238));
                     ui.painter().rect_stroke(r, 10.0, (1.0, RED), egui::StrokeKind::Inside);
                     ui.allocate_ui_at_rect(r.shrink(10.0), |ui| {
-                        ui.add(egui::Label::new(
-                            egui::RichText::new(&err).size(fz(11.0)).color(Color32::from_rgb(255, 210, 210)),
-                        ).wrap());
+                        egui::ScrollArea::vertical().max_height(66.0).show(ui, |ui| {
+                            ui.add(egui::Label::new(
+                                egui::RichText::new(&err).size(fz(11.0)).color(Color32::from_rgb(255, 210, 210)),
+                            ).wrap());
+                        });
                     });
                     ui.add_space(10.0);
                 }
@@ -1317,8 +1341,7 @@ impl KoiApp {
                         let (r, _) = ui.allocate_exact_size(Vec2::new(230.0, 48.0), Sense::hover());
                         ui.painter().rect_filled(r, 10.0, PANEL_HI);
                         ui.painter().rect_stroke(r, 10.0, (1.5, ORANGE), egui::StrokeKind::Inside);
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, &code,
-                            FontId::new(fz(23.0), egui::FontFamily::Monospace), ORANGE_SOFT);
+                        paint_fitted_center(ui.painter(), r, &code, fz(23.0), ORANGE_SOFT);
                         ui.add_space(12.0);
                         if accent_button(ui, "Open Microsoft Sign-In", Vec2::new(240.0, 40.0)).clicked() {
                             self.send(Cmd::OpenBrowser(url.clone()));
@@ -1377,8 +1400,8 @@ impl KoiApp {
             p.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(58, 55, 74, alpha));
             p.rect_stroke(rect, 12.0, (1.0, col.gamma_multiply(alpha as f32 / 255.0)), egui::StrokeKind::Inside);
             p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 2.0, col);
-            p.text(Pos2::new(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER,
-                short(&msg, 68), FontId::proportional(fz(12.0)), col);
+            paint_fitted_left(&p, Pos2::new(rect.left() + 14.0, rect.center().y),
+                rect.width() - 26.0, rect.height(), &short(&msg, 68), fz(12.0), col);
             y -= 46.0;
         }
     }
@@ -1391,8 +1414,8 @@ impl KoiApp {
         let r = Rect::from_center_size(screen.center(), Vec2::new(370.0, 98.0));
         p.rect_filled(r, 16.0, PANEL);
         p.rect_stroke(r, 16.0, (1.0, ORANGE.gamma_multiply(0.65)), egui::StrokeKind::Inside);
-        p.text(Pos2::new(r.center().x, r.top() + 28.0), Align2::CENTER_CENTER, &msg,
-            FontId::proportional(fz(13.5)), WHITE);
+        paint_fitted_center(&p, Rect::from_min_size(Pos2::new(r.left() + 16.0, r.top() + 14.0),
+            Vec2::new(r.width() - 32.0, 28.0)), &msg, fz(13.5), WHITE);
         let bar = Rect::from_min_size(Pos2::new(r.left() + 22.0, r.bottom() - 30.0), Vec2::new(r.width() - 44.0, 6.0));
         p.rect_filled(bar, 3.0, LINE);
         let frac = if self.progress.total > 0 {
@@ -1402,8 +1425,8 @@ impl KoiApp {
         };
         p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height())), 3.0, ORANGE);
         if !self.progress.label.is_empty() {
-            p.text(Pos2::new(r.center().x, r.bottom() - 10.0), Align2::CENTER_CENTER,
-                &self.progress.label, FontId::proportional(fz(10.0)), MUTED);
+            paint_fitted_center(&p, Rect::from_min_size(Pos2::new(r.left() + 12.0, r.bottom() - 22.0),
+                Vec2::new(r.width() - 24.0, 20.0)), &self.progress.label, fz(10.0), MUTED);
         }
     }
 }
@@ -1419,7 +1442,7 @@ fn accent_button(ui: &mut egui::Ui, label: &str, size: Vec2) -> egui::Response {
         p.rect_filled(rect.expand(2.0), 13.0, Color32::from_rgba_premultiplied(255, 118, 40, (34.0 * hover) as u8));
     }
     p.rect_filled(rect, rect.height() * 0.5, col);
-    p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(fz(12.5)), Color32::from_rgb(20, 16, 14));
+    paint_fitted_center(p, rect, label, fz(12.5), Color32::from_rgb(20, 16, 14));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1429,7 +1452,7 @@ fn ghost_button(ui: &mut egui::Ui, label: &str, size: Vec2) -> egui::Response {
     let p = ui.painter();
     p.rect_filled(rect, 11.0, PANEL_HI.lerp(Color32::from_rgb(102, 96, 130), hover));
     p.rect_stroke(rect, 11.0, (1.0, LINE.lerp(ORANGE_SOFT, hover * 0.6)), egui::StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(fz(11.5)), WHITE.lerp(ORANGE_SOFT, hover));
+    paint_fitted_center(p, rect, label, fz(11.5), WHITE.lerp(ORANGE_SOFT, hover));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1438,7 +1461,7 @@ fn pill(ui: &mut egui::Ui, text: &str, col: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
     ui.painter().rect_filled(rect, 11.0, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 40));
     ui.painter().rect_stroke(rect, 11.0, (0.9, col.gamma_multiply(0.6)), egui::StrokeKind::Inside);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(fz(10.0)), col);
+    paint_fitted_center(ui.painter(), rect, text, fz(10.0), col);
 }
 
 fn menu_header(ui: &mut egui::Ui, text: &str) {
@@ -1455,10 +1478,16 @@ fn menu_item(ui: &mut egui::Ui, label: &str, tag: &str, enabled: bool) -> bool {
     }
     let tc = if enabled { WHITE.lerp(ORANGE_SOFT, hover) } else { MUTED };
     p.circle_filled(Pos2::new(rect.left() + 12.0, rect.center().y), 2.5, if enabled { ORANGE } else { LINE });
-    p.text(Pos2::new(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(fz(11.5)), tc);
+    let tag_w = if tag.is_empty() { 0.0 } else {
+        p.layout_no_wrap(tag.to_owned(), fit_font(p, tag, fz(9.0), 90.0), WHITE).size().x + 6.0
+    };
+    paint_fitted_left(p, Pos2::new(rect.left() + 24.0, rect.center().y),
+        rect.width() - 32.0 - tag_w, rect.height(), label, fz(11.5), tc);
     if !tag.is_empty() {
-        p.text(Pos2::new(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, tag,
-            FontId::proportional(fz(9.0)), if enabled { ORANGE_SOFT } else { MUTED });
+        let tag_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - 6.0 - tag_w, rect.center().y - 11.0),
+            Vec2::new(tag_w, 22.0));
+        paint_fitted_center(p, tag_rect, tag, fz(9.0), if enabled { ORANGE_SOFT } else { MUTED });
     }
     resp.clicked() && enabled
 }
