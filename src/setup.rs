@@ -247,6 +247,19 @@ fn uninstall(dir: &Path) {
         let _ = ps("Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KoiClient' -Recurse -Force -ErrorAction SilentlyContinue");
     }
     let _ = fs::remove_dir_all(dir);
+    #[cfg(windows)]
+    {
+        // Windows cannot delete the currently running executable; clean up the
+        // leftover hidden uninstall copy in a short-lived hidden helper.
+        let clean = dir.display().to_string();
+        let clean = clean.trim_end_matches(['\\', '/']);
+        let mut c = Command::new("cmd");
+        c.current_dir(std::env::temp_dir());
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        c.raw_arg(format!(" /C ping -n 2 127.0.0.1 >nul & rmdir /S /Q \"{clean}\""));
+        let _ = c.spawn();
+    }
     println!("Koi Client uninstalled.");
 }
 
