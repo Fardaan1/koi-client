@@ -14,6 +14,7 @@ pub enum Cmd {
     Init,
     ReloadAuth(bool),
     StartSignIn,
+    CancelSignIn,
     StartOffline(String),
     OpenBrowser(String),
     SignOut,
@@ -54,6 +55,7 @@ pub enum Event {
     Busy(bool, String),
     DeviceCode(String, String), // user_code, verification_uri
     AuthOk(String, bool, bool), // username, premium, offline
+    AuthError(String),
     AuthRequired,
     Versions(Vec<VersionEntry>, String),
     LoaderVersions(Loader, Vec<String>),
@@ -134,6 +136,7 @@ impl Worker {
                 self.toast("Microsoft account connected", Level::Success);
             }
             Cmd::StartSignIn => self.start_sign_in(),
+            Cmd::CancelSignIn => { self.device = None; }
             Cmd::StartOffline(name) => self.start_offline(&name),
             Cmd::OpenBrowser(url) => { let _ = open_url(&url); }
             Cmd::SignOut => {
@@ -233,7 +236,7 @@ impl Worker {
                         storage::clear_auth();
                         self.auth = None;
                         self.backend_token = None;
-                        self.toast(format!("Session expired ({e}) - sign in again"), Level::Warn);
+                        self.emit(Event::AuthError(format!("Session expired: {e}")));
                         self.emit(Event::AuthRequired);
                         self.busy(false, "");
                         return;
@@ -279,6 +282,7 @@ impl Worker {
             Ok(d) => d,
             Err(e) => {
                 self.busy(false, "");
+                self.emit(Event::AuthError(e.clone()));
                 self.toast(e, Level::Error);
                 return;
             }
@@ -308,6 +312,7 @@ impl Worker {
                 }
                 Err(e) => {
                     let _ = tx.send(Event::Busy(false, String::new()));
+                    let _ = tx.send(Event::AuthError(e.clone()));
                     let _ = tx.send(Event::Toast(e, Level::Error));
                 }
             }

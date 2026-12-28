@@ -29,14 +29,20 @@ pub struct DeviceCodeResponse {
     pub message: String,
 }
 
+fn default_expires() -> u64 { 3600 }
+
 #[derive(Debug, Deserialize)]
 struct TokenResponse {
+    #[serde(default)]
     access_token: String,
     #[serde(default)]
     refresh_token: Option<String>,
+    #[serde(default = "default_expires")]
     expires_in: u64,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    error_description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,10 +74,18 @@ struct EntitlementItem {
     name: String,
 }
 
+fn ms_error(err: &str, desc: Option<&str>) -> String {
+    match desc {
+        Some(d) if !d.is_empty() => format!("Microsoft sign-in error ({err}): {d}"),
+        _ => format!("Microsoft sign-in error: {err}"),
+    }
+}
+
 pub fn start_device_code(client: &Client) -> Result<DeviceCodeResponse, String> {
     let cid = client_id();
     let resp = client
         .post(format!("{CONSUMERS}/devicecode"))
+        .header("Accept", "application/json")
         .form(&[("client_id", cid.as_str()), ("scope", SCOPE)])
         .send()
         .map_err(|e| format!("Microsoft connection failed: {e}"))?;
@@ -97,6 +111,7 @@ pub fn poll_device_code(
         let cid = client_id();
         let resp = client
             .post(format!("{CONSUMERS}/token"))
+            .header("Accept", "application/json")
             .form(&[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ("client_id", cid.as_str()),
@@ -109,18 +124,35 @@ pub fn poll_device_code(
             if let Some(err) = tok.error {
                 match err.as_str() {
                     "authorization_pending" => {}
-                    "slow_down" => interval += 3,
+                    "slow_down" => interval += 5,
                     "expired_token" => return Err("Device code expired. Try again.".into()),
                     "access_denied" => return Err("Sign-in was cancelled.".into()),
-                    other => return Err(format!("Microsoft sign-in error: {other}")),
+                    other => return Err(ms_error(other, tok.error_description.as_deref())),
                 }
-            } else {
+            } else if !tok.access_token.is_empty() {
                 return complete_from_ms_token(
                     client,
                     &tok.access_token,
                     tok.refresh_token.or(previous_refresh).unwrap_or_default(),
                     now() + tok.expires_in,
                 );
+            } else {
+                return Err(format!("Microsoft sign-in error: {body}"));
+            }
+        } else if !body.is_empty() {
+            // Error payloads from Microsoft sometimes omit the token fields;
+            // surface the description instead of silently polling until timeout.
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            if let Some(e) = v.get("error").and_then(|x| x.as_str()) {
+                if e == "authorization_pending" || e == "slow_down" {
+                    if e == "slow_down" { interval += 5; }
+                } else if e == "expired_token" {
+                    return Err("Device code expired. Try again.".into());
+                } else if e == "access_denied" {
+                    return Err("Sign-in was cancelled.".into());
+                } else {
+                    return Err(ms_error(e, v.get("error_description").and_then(|x| x.as_str())));
+                }
             }
         }
         thread::sleep(Duration::from_secs(interval));
@@ -131,6 +163,7 @@ pub fn refresh_session(client: &Client, refresh_token: &str) -> Result<AuthSessi
     let cid = client_id();
     let resp = client
         .post(format!("{CONSUMERS}/token"))
+        .header("Accept", "application/json")
         .form(&[
             ("grant_type", "refresh_token"),
             ("client_id", cid.as_str()),
@@ -143,7 +176,10 @@ pub fn refresh_session(client: &Client, refresh_token: &str) -> Result<AuthSessi
     let tok: TokenResponse =
         serde_json::from_str(&body).map_err(|_| format!("Microsoft refresh rejected: {body}"))?;
     if let Some(err) = tok.error {
-        return Err(format!("Microsoft refresh error: {err}"));
+        return Err(ms_error(&format!("refresh: {err}"), tok.error_description.as_deref()));
+    }
+    if tok.access_token.is_empty() {
+        return Err(format!("Microsoft refresh rejected: {body}"));
     }
     complete_from_ms_token(
         client,
@@ -160,7 +196,7 @@ pub fn complete_from_ms_token(
     _ms_expires_at: u64,
 ) -> Result<AuthSession, String> {
     // 1. Xbox Live authenticate
-    let xbl: XblResponse = client
+    let xbl_resp = client
         .post("https://user.auth.xboxlive.com/user/authenticate")
         .header("x-xbl-contract-version", "1")
         .json(&json!({
@@ -173,10 +209,13 @@ pub fn complete_from_ms_token(
             "TokenType": "JWT"
         }))
         .send()
-        .map_err(|e| format!("Xbox Live auth failed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Xbox Live rejected sign-in: {e}"))?
-        .json()
+        .map_err(|e| format!("Xbox Live auth failed: {e}"))?;
+    let xbl_status = xbl_resp.status();
+    let xbl_body = xbl_resp.text().unwrap_or_default();
+    if !xbl_status.is_success() {
+        return Err(format!("Xbox Live rejected sign-in ({xbl_status}): {xbl_body}"));
+    }
+    let xbl: XblResponse = serde_json::from_str(&xbl_body)
         .map_err(|e| format!("Bad Xbox Live response: {e}"))?;
 
     let uhs = xbl
@@ -187,7 +226,7 @@ pub fn complete_from_ms_token(
         .ok_or("Missing Xbox user hash")?;
 
     // 2. XSTS token for Minecraft Services
-    let xsts: XblResponse = client
+    let xsts_resp = client
         .post("https://xsts.auth.xboxlive.com/xsts/authorize")
         .header("x-xbl-contract-version", "1")
         .json(&json!({
@@ -196,10 +235,22 @@ pub fn complete_from_ms_token(
             "TokenType": "JWT"
         }))
         .send()
-        .map_err(|e| format!("XSTS auth failed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("XSTS rejected sign-in (Xbox account may need Minecraft): {e}"))?
-        .json()
+        .map_err(|e| format!("XSTS auth failed: {e}"))?;
+    let xsts_status = xsts_resp.status();
+    let xsts_body = xsts_resp.text().unwrap_or_default();
+    if !xsts_status.is_success() {
+        let v: serde_json::Value = serde_json::from_str(&xsts_body).unwrap_or_default();
+        let code = v.get("XErr").and_then(|x| x.as_i64()).unwrap_or(0);
+        let hint = match code {
+            2148916233 => "This Microsoft account has no Xbox profile. Sign in once at xbox.com to create one, then try again.",
+            2148916238 => "Xbox requires an adult account or a country supported by Xbox Live. Check your Microsoft account settings.",
+            2148916235 => "Xbox Live is not available in this country/region.",
+            2148916236 => "Xbox requires age verification for this account.",
+            _ => "Xbox Live / XSTS rejected this account.",
+        };
+        return Err(format!("{hint} (XErr {code})"));
+    }
+    let xsts: XblResponse = serde_json::from_str(&xsts_body)
         .map_err(|e| format!("Bad XSTS response: {e}"))?;
 
     // 3. Minecraft access token
