@@ -15,6 +15,7 @@ jobs:
     name: Build (${{ matrix.pack }})
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - os: windows-latest
@@ -29,7 +30,9 @@ jobs:
             target: x86_64-apple-darwin
             pack: macos-x64
             exe_suffix: ""
-          - os: macos-latest
+          # Cross-compile Apple Silicon from the Intel macOS runner to avoid
+          # the frequently unavailable macos-latest (arm64) runner queue.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             pack: macos-arm64
             exe_suffix: ""

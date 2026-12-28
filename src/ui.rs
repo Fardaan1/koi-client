@@ -48,14 +48,14 @@ impl LerpColor for Color32 {
     }
 }
 
-const BG: Color32 = Color32::from_rgb(16, 16, 22);
-const PANEL: Color32 = Color32::from_rgb(34, 33, 44);
-const PANEL_HI: Color32 = Color32::from_rgb(48, 46, 62);
-const ORANGE: Color32 = Color32::from_rgb(255, 132, 48);
-const ORANGE_SOFT: Color32 = Color32::from_rgb(255, 190, 128);
-const WHITE: Color32 = Color32::from_rgb(252, 250, 247);
-const MUTED: Color32 = Color32::from_rgb(218, 215, 230);
-const LINE: Color32 = Color32::from_rgb(108, 103, 126);
+const BG: Color32 = Color32::from_rgb(34, 32, 44);
+const PANEL: Color32 = Color32::from_rgb(58, 55, 74);
+const PANEL_HI: Color32 = Color32::from_rgb(78, 74, 98);
+const ORANGE: Color32 = Color32::from_rgb(255, 140, 56);
+const ORANGE_SOFT: Color32 = Color32::from_rgb(255, 198, 138);
+const WHITE: Color32 = Color32::from_rgb(255, 253, 250);
+const MUTED: Color32 = Color32::from_rgb(232, 228, 242);
+const LINE: Color32 = Color32::from_rgb(148, 141, 172);
 const GREEN: Color32 = Color32::from_rgb(118, 232, 164);
 const RED: Color32 = Color32::from_rgb(255, 112, 112);
 
@@ -137,7 +137,20 @@ pub struct KoiApp {
 
 impl KoiApp {
     pub fn new(cc: &eframe::CreationContext<'_>, tx: Sender<Cmd>, rx: Receiver<Event>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = PANEL;
+        visuals.window_fill = PANEL;
+        visuals.extreme_bg_color = PANEL;
+        visuals.text_edit_bg_color = Some(PANEL_HI);
+        visuals.widgets.inactive.weak_bg_fill = PANEL;
+        visuals.widgets.inactive.bg_fill = PANEL_HI;
+        visuals.widgets.hovered.bg_fill = PANEL_HI.lerp(WHITE, 0.08);
+        visuals.widgets.active.bg_fill = PANEL_HI.lerp(WHITE, 0.12);
+        visuals.widgets.inactive.fg_stroke.color = WHITE;
+        visuals.widgets.hovered.fg_stroke.color = WHITE;
+        visuals.widgets.active.fg_stroke.color = WHITE;
+        visuals.selection.bg_fill = ORANGE;
+        cc.egui_ctx.set_visuals(visuals);
         install_fonts(&cc.egui_ctx);
         let logo = load_texture(&cc.egui_ctx, "koi-logo", LOGO_PNG, [160, 160]);
         let background = load_background(&cc.egui_ctx);
@@ -338,24 +351,24 @@ fn paint_background(ctx: &egui::Context, bg: Option<&TextureHandle>) {
         };
         painter.image(tex.id(), rect, uv, Color32::WHITE);
     }
-    // Smooth top-to-bottom darkening so white launcher text stays readable.
+    // Light top-to-bottom scrim so artwork stays visible and white text stays crisp.
     const BANDS: usize = 48;
     let band_h = rect.height() / BANDS as f32;
     for i in 0..BANDS {
         let t = i as f32 / (BANDS - 1) as f32;
-        let alpha = (10.0 + t * 95.0) as u8;
+        let alpha = (0.0 + t * 50.0) as u8;
         let row = Rect::from_min_size(
             Pos2::new(rect.left(), rect.top() + i as f32 * band_h),
             Vec2::new(rect.width(), band_h + 1.0),
         );
-        painter.rect_filled(row, 0.0, Color32::from_rgba_unmultiplied(9, 9, 14, alpha));
+        painter.rect_filled(row, 0.0, Color32::from_rgba_unmultiplied(16, 15, 24, alpha));
     }
 }
 
 fn glass_frame(radius: f32) -> Frame {
     Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(30, 29, 40, 235))
-        .stroke((1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 55)))
+        .fill(Color32::from_rgba_unmultiplied(52, 49, 68, 232))
+        .stroke((1.5, Color32::from_rgba_unmultiplied(255, 255, 255, 95)))
         .corner_radius(radius)
         .inner_margin(Margin::symmetric(18, 16))
 }
@@ -549,8 +562,8 @@ impl KoiApp {
         let (bar, _) = nav_rects(ui.ctx().screen_rect());
         {
             let p = ui.painter();
-            p.rect_filled(bar, 20.0, Color32::from_rgba_unmultiplied(30, 29, 40, 242));
-            p.rect_stroke(bar, 20.0, (1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 65)), egui::StrokeKind::Inside);
+            p.rect_filled(bar, 20.0, Color32::from_rgba_unmultiplied(50, 47, 64, 240));
+            p.rect_stroke(bar, 20.0, (1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 95)), egui::StrokeKind::Inside);
         }
         for (tab, r) in Tab::all().iter().zip(slots) {
             let resp = ui.allocate_rect(r, Sense::click());
@@ -610,7 +623,7 @@ impl KoiApp {
                 ui.add_space(12.0);
                 let (srect, sresp) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
                 let shover = ui.ctx().animate_bool(sresp.id, sresp.hovered());
-                ui.painter().rect_filled(srect, 28.0, Color32::from_rgba_unmultiplied(34, 33, 44, 232).lerp(PANEL_HI, shover));
+                ui.painter().rect_filled(srect, 28.0, Color32::from_rgba_unmultiplied(52, 49, 68, 230).lerp(PANEL_HI, shover));
                 ui.painter().rect_stroke(srect, 28.0, (1.0, LINE.lerp(ORANGE_SOFT, shover)), egui::StrokeKind::Inside);
                 sliders_icon(ui.painter(), srect.center(), WHITE.lerp(ORANGE_SOFT, shover));
                 if sresp.clicked() {
@@ -630,7 +643,7 @@ impl KoiApp {
                 let resp = ui.allocate_rect(r, Sense::click());
                 let hover = ui.ctx().animate_bool(resp.id, resp.hovered());
                 let p = ui.painter();
-                p.circle_filled(r.center(), btn * 0.5, Color32::from_rgba_unmultiplied(20, 20, 28, 220).lerp(PANEL_HI, hover));
+                p.circle_filled(r.center(), btn * 0.5, Color32::from_rgba_unmultiplied(40, 38, 52, 225).lerp(PANEL_HI, hover));
                 p.circle_stroke(r.center(), btn * 0.5, (1.0, LINE.lerp(ORANGE_SOFT, hover)));
                 arrow_icon(p, r.center(), dir, WHITE.lerp(ORANGE_SOFT, hover));
                 if resp.clicked() { self.cycle_instance(dir as i32); }
@@ -675,7 +688,7 @@ impl KoiApp {
                     let hv = app.card_hover.entry(inst.id.clone()).or_insert(0.0);
                     *hv = approach(*hv, if resp.hovered() { 1.0 } else { 0.0 }, 0.12);
                     let p = ui.painter();
-                    p.rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(32, 31, 42, 230).lerp(PANEL_HI, *hv));
+                    p.rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(54, 51, 70, 232).lerp(PANEL_HI, *hv));
                     p.rect_stroke(r, 12.0,
                         if selected { (2.2, WHITE) } else { (1.0, LINE.lerp(ORANGE_SOFT, *hv * 0.6)) },
                         egui::StrokeKind::Inside);
@@ -697,7 +710,7 @@ impl KoiApp {
                 // Create tile
                 let (r, resp) = ui.allocate_exact_size(thumb, Sense::click());
                 let p = ui.painter();
-                p.rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(32, 31, 42, 200));
+                p.rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(50, 47, 64, 215));
                 p.rect_stroke(r, 12.0, (1.0, LINE), egui::StrokeKind::Inside);
                 p.text(r.center(), Align2::CENTER_CENTER, "+ New", FontId::proportional(fz(12.0)), MUTED);
                 if resp.clicked() { app.open_create_modal(); }
@@ -824,7 +837,7 @@ impl KoiApp {
         let hv = self.card_hover.entry(inst.id.clone()).or_insert(0.0);
         *hv = approach(*hv, if resp.hovered() { 1.0 } else { 0.0 }, 0.09);
         let p = ui.painter();
-        p.rect_filled(rect, 14.0, Color32::from_rgba_unmultiplied(32, 31, 42, 230).lerp(PANEL_HI, *hv));
+        p.rect_filled(rect, 14.0, Color32::from_rgba_unmultiplied(54, 51, 70, 232).lerp(PANEL_HI, *hv));
         p.rect_stroke(rect, 14.0, (1.0, LINE.lerp(ORANGE_SOFT, *hv * 0.7)), egui::StrokeKind::Inside);
         p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height())), 2.0,
             if *hv > 0.05 { ORANGE } else { LINE });
@@ -1265,12 +1278,12 @@ impl KoiApp {
     fn auth_overlay(&mut self, ctx: &egui::Context) {
         let screen = ctx.screen_rect();
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("koi_auth")))
-            .rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(12, 12, 18, 215));
+            .rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(18, 17, 28, 105));
         egui::Window::new("Koi Client Sign In").title_bar(false)
             .collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(Frame::new()
-                .fill(PANEL)
-                .stroke((1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 45)))
+                .fill(PANEL_HI)
+                .stroke((2.0, Color32::from_rgba_unmultiplied(255, 166, 96, 210)))
                 .corner_radius(22.0)
                 .inner_margin(Margin::symmetric(32, 28)))
             .show(ctx, |ui| {
@@ -1288,7 +1301,7 @@ impl KoiApp {
                 });
                 if let Some(err) = self.auth_error.clone() {
                     let (r, _) = ui.allocate_exact_size(Vec2::new(356.0, 68.0), Sense::hover());
-                    ui.painter().rect_filled(r, 10.0, Color32::from_rgba_unmultiplied(92, 26, 28, 230));
+                    ui.painter().rect_filled(r, 10.0, Color32::from_rgba_unmultiplied(130, 38, 42, 238));
                     ui.painter().rect_stroke(r, 10.0, (1.0, RED), egui::StrokeKind::Inside);
                     ui.allocate_ui_at_rect(r.shrink(10.0), |ui| {
                         ui.add(egui::Label::new(
@@ -1361,7 +1374,7 @@ impl KoiApp {
             let width = (short(&msg, 68).chars().count() as f32 * fz(12.0) + 54.0).clamp(230.0, 640.0);
             let rect = Rect::from_min_size(Pos2::new(ctx.screen_rect().right() - width - 20.0, y - 44.0), Vec2::new(width, 38.0));
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("koi_toast")));
-            p.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(34, 33, 44, alpha));
+            p.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(58, 55, 74, alpha));
             p.rect_stroke(rect, 12.0, (1.0, col.gamma_multiply(alpha as f32 / 255.0)), egui::StrokeKind::Inside);
             p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 2.0, col);
             p.text(Pos2::new(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER,
@@ -1374,7 +1387,7 @@ impl KoiApp {
         let Some(msg) = self.busy.clone() else { return };
         let screen = ctx.screen_rect();
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("koi_busy")));
-        p.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(10, 10, 16, 175));
+        p.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(18, 17, 28, 110));
         let r = Rect::from_center_size(screen.center(), Vec2::new(370.0, 98.0));
         p.rect_filled(r, 16.0, PANEL);
         p.rect_stroke(r, 16.0, (1.0, ORANGE.gamma_multiply(0.65)), egui::StrokeKind::Inside);
@@ -1414,7 +1427,7 @@ fn ghost_button(ui: &mut egui::Ui, label: &str, size: Vec2) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hover = ui.ctx().animate_bool(resp.id, resp.hovered());
     let p = ui.painter();
-    p.rect_filled(rect, 11.0, PANEL_HI.lerp(Color32::from_rgb(44, 42, 56), hover));
+    p.rect_filled(rect, 11.0, PANEL_HI.lerp(Color32::from_rgb(102, 96, 130), hover));
     p.rect_stroke(rect, 11.0, (1.0, LINE.lerp(ORANGE_SOFT, hover * 0.6)), egui::StrokeKind::Inside);
     p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(fz(11.5)), WHITE.lerp(ORANGE_SOFT, hover));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
