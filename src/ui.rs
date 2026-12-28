@@ -13,11 +13,11 @@ const LOGO_PNG: &[u8] = include_bytes!("../assets/koi-logo.png");
 const BG_PNG: &[u8] = include_bytes!("../assets/background.png");
 const MINECRAFTIA_TTF: &[u8] = include_bytes!("../assets/Minecraftia-Regular.ttf");
 
-/// Minecraftia is an 8px pixel font with ~1.0em advance per character,
-/// roughly 1.6x wider than the default UI font. Scale requested sizes down
-/// so every label keeps the same footprint while gaining the pixel look.
+/// Minecraftia has a cap height of ~0.625 em (~0.73 em average advance).
+/// Scale requested UI sizes up so glyphs stay crisp and readable at 1280x720
+/// and 1920x1080 while keeping the pixel-font look.
 fn fz(size: f32) -> f32 {
-    (size * 0.88).round().max(11.0)
+    (size * 1.15).round().max(14.0)
 }
 
 fn install_fonts(ctx: &egui::Context) {
