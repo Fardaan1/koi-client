@@ -178,7 +178,7 @@ fn cached_object(file: &FileDownload, progress: &Option<ProgressCb>) -> Result<P
     let mut last_err = String::new();
     for attempt in 0..4 {
         if attempt > 0 {
-            thread::sleep(std::time::Duration::from_millis(150 * attempt));
+            thread::sleep(std::time::Duration::from_millis(250 * (1 << (attempt - 1))));
         }
         buf.clear();
         let mut resp = match client.get(&file.url).send() {
@@ -397,8 +397,8 @@ pub fn ensure_java(
         .map_err(|e| e.to_string())?
         .json()
         .map_err(|e| format!("Bad Java runtime manifest: {e}"))?;
-    let mut count = 0usize;
-    let total = manifest.files.len();
+    // Fetch all runtime files first, in parallel, then unpack them into the JRE dir.
+    let mut pending: Vec<(String, FileDownload, bool)> = Vec::new();
     for (rel, file) in &manifest.files {
         if file.kind != "file" { continue; }
         let dl = file.downloads.as_ref().and_then(|d| d.raw.as_ref());
@@ -407,22 +407,19 @@ pub fn ensure_java(
         if rel.starts_with('/') || rel.contains("..") { continue; }
         let out = dest.join(rel);
         if out.exists() { continue; }
-        let bytes = fs::read(cached_object(dl, &None)?).map_err(|e| e.to_string())?;
+        pending.push((rel.clone(), dl.clone(), file.executable.unwrap_or(false)));
+    }
+    download_parallel(&pending.iter().map(|(_, dl, _)| dl.clone()).collect::<Vec<_>>(), progress)?;
+    for (rel, dl, executable) in &pending {
+        let out = dest.join(rel);
+        let bytes = fs::read(sub("cache/objects").join(&dl.sha1)).map_err(|e| e.to_string())?;
         write_atomic(&out, &bytes).map_err(|e| e.to_string())?;
-        if file.executable.unwrap_or(false) {
+        if *executable {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(&out, fs::Permissions::from_mode(0o755));
             }
-        }
-        count += 1;
-        if let Some(cb) = progress {
-            cb.lock().unwrap()(Progress {
-                label: format!("Downloading Java {component}..."),
-                done: count as u64,
-                total: total as u64,
-            });
         }
     }
     if !java_exe.exists() {
@@ -595,8 +592,11 @@ pub fn ensure_version_files(
 }
 
 fn download_parallel(files: &[FileDownload], progress: &Option<ProgressCb>) -> Result<(), String> {
-    // Sequential downloads over a single pooled client avoid Windows connection
-    // aborts (WSAECONNABORTED) seen with many simultaneous CDN requests.
+    if let Ok(()) = download_parallel_inner(files, progress) {
+        return Ok(());
+    }
+    // Some networks/AV tools abort concurrent TLS connections to the MC CDN.
+    // Retry sequentially; files already downloaded are served from cache.
     let total = files.len();
     for (i, dl) in files.iter().enumerate() {
         cached_object(dl, &None)?;
@@ -607,6 +607,44 @@ fn download_parallel(files: &[FileDownload], progress: &Option<ProgressCb>) -> R
                 total: total as u64,
             });
         }
+    }
+    Ok(())
+}
+
+fn download_parallel_inner(files: &[FileDownload], progress: &Option<ProgressCb>) -> Result<(), String> {
+    let total = files.len();
+    if total == 0 { return Ok(()); }
+    let done = Arc::new(Mutex::new(0usize));
+    let first_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    thread::scope(|s| {
+        let mut handles = Vec::new();
+        for f in files.chunks((total / 6).clamp(1, 12)) {
+            let done = done.clone();
+            let err = first_err.clone();
+            handles.push(s.spawn(move || {
+                for dl in f {
+                    if err.lock().unwrap().is_some() { return; }
+                    if let Err(e) = cached_object(dl, &None) {
+                        let mut guard = err.lock().unwrap();
+                        if guard.is_none() { *guard = Some(e); }
+                        return;
+                    }
+                    let mut d = done.lock().unwrap();
+                    *d += 1;
+                    if let Some(cb) = progress {
+                        cb.lock().unwrap()(Progress {
+                            label: "Downloading assets & libraries".into(),
+                            done: *d as u64,
+                            total: total as u64,
+                        });
+                    }
+                }
+            }));
+        }
+        for h in handles { let _ = h.join(); }
+    });
+    if let Some(e) = first_err.lock().unwrap().take() {
+        return Err(e);
     }
     Ok(())
 }
